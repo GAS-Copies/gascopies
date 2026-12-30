@@ -62,6 +62,9 @@ pre{background:var(--code);border-radius:8px;padding:10px;max-height:260px;overf
 .store a{color:var(--accent);font-weight:600}
 #hall{max-height:200px;overflow:auto;margin-top:6px}
 .hb button{margin-top:6px}
+.hbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 12px;font-size:13px}
+.hbar select,.hbar input{font:inherit;font-size:13px;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);min-width:150px;flex:1;max-width:280px}
+.hbar button:disabled{opacity:.4;cursor:default}
 </style>
 </head>
 <body>
@@ -69,6 +72,9 @@ pre{background:var(--code);border-radius:8px;padding:10px;max-height:260px;overf
   <h1>GAS File Copier <small class="by-s">by Wina</small></h1>
   <p class="sub">Upload file ZIP, TXT, atau HTML. Salin nama dan isi tiap file dengan satu klik, lalu tempel ke Google Apps Script.</p>
 
+  <div class="hbar" id="hbar0"><b>Riwayat:</b><select id="hsel" title="Pilih riwayat"></select>
+    <button id="hnew">+ Baru</button><button id="hren">Ubah nama</button><button id="hdel"></button><button id="hclr"></button></div>
+  <div class="hbar" id="hedit" hidden><input id="hname" maxlength="40" placeholder="Nama riwayat"><button id="hok" class="primary">Simpan</button><button id="hcancel">Batal</button></div>
   <div id="drop" tabindex="0">
     <b>Klik atau seret file ke sini</b>
     <span>.zip · .txt · .html · .gs · .js · .json (boleh banyak file sekaligus)</span>
@@ -122,24 +128,33 @@ function fmt(n){return n<1024?n+" B":(n/1024).toFixed(1)+" KB"}
 function setSync(t){$("sync").textContent=t}
 
 /* ---------- penyimpanan: Google Sheet (di Apps Script) atau perangkat ---------- */
+var store={active:"h1",list:{h1:{name:"Utama",created:Date.now(),db:{}}}};
+function cur(){return store.list[store.active]}
+function fixStore(){
+  if(!store||!store.list||!Object.keys(store.list).length)store={active:"h1",list:{h1:{name:"Utama",created:Date.now(),db:{}}}};
+  if(!store.list[store.active])store.active=Object.keys(store.list)[0];
+  db=cur().db;
+}
 function persist(){
-  try{localStorage.setItem(LS,JSON.stringify(db))}catch(e){}
+  try{localStorage.setItem(LS,JSON.stringify(store))}catch(e){}
   if(!HAS)return;
   clearTimeout(timer);setSync("Menyimpan ke Sheet…");
   timer=setTimeout(function(){
     google.script.run.withSuccessHandler(function(){setSync("💾 Tersimpan di Google Sheet")})
     .withFailureHandler(function(){setSync("⚠ Gagal simpan ke Sheet (jalankan setupSheet & deploy ulang)")})
-    .saveAll(JSON.stringify(db));
+    .saveAll(JSON.stringify(store));
   },700);
 }
 function loadDb(){
-  try{db=JSON.parse(localStorage.getItem(LS)||"{}")||{}}catch(e){db={}}
+  try{var x=JSON.parse(localStorage.getItem(LS)||"null");
+    if(x&&x.list)store=x;else{var o=JSON.parse(localStorage.getItem("gasfc2")||"null");if(o&&!o.list)store.list.h1.db=o}}catch(e){}
+  fixStore();
   return new Promise(function(res){
     if(!HAS){setSync("💾 Disimpan di perangkat ini");return res()}
     setSync("Memuat riwayat dari Sheet…");
     google.script.run.withSuccessHandler(function(j){
-      try{var x=JSON.parse(j);if(Object.keys(x).length||!Object.keys(db).length)db=x}catch(e){}
-      setSync("💾 Tersimpan di Google Sheet");res();
+      try{var x=JSON.parse(j);if(x&&x.list&&Object.keys(x.list).length)store=x}catch(e){}
+      fixStore();setSync("💾 Tersimpan di Google Sheet");res();
     }).withFailureHandler(function(){setSync("⚠ Sheet belum bisa diakses, memakai penyimpanan perangkat");res()}).loadAll();
   });
 }
@@ -147,6 +162,20 @@ var ready=loadDb().then(function(){
   renderStore();
   if(HAS)google.script.run.withSuccessHandler(function(u){var a=$("sheet");a.href=u;a.hidden=false}).withFailureHandler(function(){}).getSheetUrl();
 });
+
+/* ---------- kelola riwayat (pilih, baru, ubah nama, hapus) ---------- */
+function renderHist(){
+  var s=$("hsel"),ids=Object.keys(store.list);s.innerHTML="";
+  ids.forEach(function(id){var o=document.createElement("option");o.value=id;
+    o.textContent=store.list[id].name+" ("+Object.keys(store.list[id].db).length+" file)";if(id===store.active)o.selected=true;s.appendChild(o)});
+  $("hdel").disabled=ids.length<2;
+}
+function editName(on){$("hedit").hidden=!on;$("hbar0").hidden=on;if(on){var n=$("hname");n.value=cur().name;n.focus();n.select()}}
+function switchTo(id){
+  store.active=id;db=cur().db;items.forEach(evalState);persist();updateAll();
+  msg.textContent="Memakai riwayat “"+cur().name+"”"+(items.length?": "+items.length+" file dibandingkan ulang.":".");
+}
+function saveName(){var n=$("hname").value.trim();if(n){cur().name=n.slice(0,40);persist();renderStore()}editName(false)}
 
 /* ---------- pelacakan versi ---------- */
 function info(path){
@@ -167,9 +196,14 @@ function track(it){
     r.lastHash=h}
   r.lastSeen=Date.now();r.gas=info(it.path).copyName;r.status=it.state;
 }
-function isDone(it){var r=db[it.path];return !!r&&r.copiedHash===it.hash&&r.nameCopied}
+function R(it){return db[it.path]||{version:1,uploads:0,changes:0,lastHash:null,copiedHash:null,nameCopied:false,history:[]}}
+function ensure(it){var r=db[it.path];
+  if(!r){r=db[it.path]={version:1,uploads:1,changes:0,lastHash:it.hash,copiedHash:null,nameCopied:false,history:[],lastSeen:Date.now(),gas:info(it.path).copyName,status:it.state};push(r,"baru")}
+  return r}
+function evalState(it){var r=db[it.path];it.state=!r?"baru":(r.lastHash!==it.hash?"berubah":(r.copiedHash===it.hash?"sama":"sama-belum"))}
+function isDone(it){var r=R(it);return !!r&&r.copiedHash===it.hash&&r.nameCopied}
 function badgeOf(it){
-  var v="v"+db[it.path].version,s=it.state;
+  var v="v"+R(it).version,s=it.state;
   if(isDone(it))return s==="sama"?["ok","✓ SAMA · tidak perlu update ("+v+")"]:["ok","✓ Sudah disalin ("+v+")"];
   if(s==="baru")return["new","BARU · salin nama + isi"];
   if(s==="berubah")return["chg","BERUBAH · perlu update isi ("+v+")"];
@@ -190,17 +224,17 @@ function copy(text,btn,label,cb){
 
 /* ---------- tampilan ---------- */
 function fillHist(it){
-  var r=db[it.path],b=it.hb;b.innerHTML="";
+  var r=R(it),b=it.hb;b.innerHTML="";
   it.hs.textContent="Riwayat · diupload "+r.uploads+"× · berubah "+r.changes+"× · versi "+r.version;
   r.history.forEach(function(h){var d=document.createElement("div");d.className="hl";
     d.textContent=fmtT(h.t)+" · "+({baru:"file baru",berubah:"isi berubah",sama:"isi sama",disalin:"isi disalin"}[h.a]||h.a)+" · v"+h.v;b.appendChild(d)});
   var x=document.createElement("button");
-  sure(x,"Hapus riwayat file ini",function(){delete db[it.path];track(it);persist();updateAll()});
+  sure(x,"Hapus riwayat file ini",function(){delete db[it.path];evalState(it);persist();updateAll()});
   b.appendChild(x);
 }
 function renderStore(){
   var ks=Object.keys(db).sort(),h=$("hall");
-  $("tot").textContent=ks.length+" file tercatat";$("hn").textContent=ks.length;h.innerHTML="";
+  $("tot").textContent=ks.length+" file tercatat di “"+cur().name+"”";renderHist();$("hn").textContent=ks.length;h.innerHTML="";
   ks.forEach(function(k){var r=db[k],d=document.createElement("div");d.className="hl";
     d.textContent=k+" · v"+r.version+" · diupload "+r.uploads+"× · berubah "+r.changes+"× · terakhir "+fmtT(r.lastSeen);h.appendChild(d)});
 }
@@ -210,7 +244,7 @@ function updateAll(){
   count.textContent=all?"✓ Semua "+n+" file sudah beres":n+" file · "+done+" selesai · "+(n-done)+" perlu disalin";
   bar.style.width=(n?done/n*100:0)+"%";
   items.forEach(function(it){
-    var r=db[it.path],d=isDone(it),b=badgeOf(it);
+    var r=R(it),d=isDone(it),b=badgeOf(it);
     it.el.hidden=!((filter==="all"||(filter==="done")===d)&&(!term||it.path.toLowerCase().indexOf(term)>-1));
     it.el.classList.toggle("complete",d);
     it.b1.textContent=r.nameCopied?"Salin nama ✓":"Salin nama";
@@ -230,9 +264,9 @@ function build(it,dupes){
   row.append(tick,nm,bd,it.sb);
   if(dupes[i.copyName+i.type]>1){var w=document.createElement("span");w.className="badge warn";w.textContent="nama kembar";row.append(w)}
   it.b1=document.createElement("button");it.b2=document.createElement("button");it.b2.className="primary";it.b3=document.createElement("button");
-  it.b1.onclick=function(){copy(i.copyName,it.b1,"Salin nama",function(){db[it.path].nameCopied=true;persist();updateAll()})};
-  it.b2.onclick=function(){copy(it.content,it.b2,"Salin isi",function(){var r=db[it.path];r.copiedHash=it.hash;r.lastCopied=Date.now();push(r,"disalin");persist();updateAll()})};
-  it.b3.onclick=function(){var r=db[it.path];
+  it.b1.onclick=function(){copy(i.copyName,it.b1,"Salin nama",function(){ensure(it).nameCopied=true;persist();updateAll()})};
+  it.b2.onclick=function(){copy(it.content,it.b2,"Salin isi",function(){var r=ensure(it);r.copiedHash=it.hash;r.lastCopied=Date.now();push(r,"disalin");persist();updateAll()})};
+  it.b3.onclick=function(){var r=ensure(it);
     if(isDone(it)){r.copiedHash=null;r.nameCopied=false}else{r.copiedHash=it.hash;r.nameCopied=true;r.lastCopied=Date.now();push(r,"disalin")}
     persist();updateAll()};
   row.append(it.b1,it.b2,it.b3);
@@ -280,9 +314,20 @@ document.querySelectorAll(".seg button").forEach(function(b){b.onclick=function(
   filter=b.getAttribute("data-f");document.querySelectorAll(".seg button").forEach(function(x){x.classList.toggle("on",x===b)});updateAll()}});
 q.oninput=updateAll;
 $("next").onclick=function(){var t=items.filter(function(it){return !isDone(it)&&!it.el.hidden})[0];if(t)t.el.scrollIntoView({behavior:"smooth",block:"center"})};
-$("reset").onclick=function(){items.forEach(function(it){var r=db[it.path];r.copiedHash=null;r.nameCopied=false});persist();updateAll()};
+$("reset").onclick=function(){items.forEach(function(it){var r=db[it.path];if(r){r.copiedHash=null;r.nameCopied=false}});persist();updateAll()};
 $("clear").onclick=function(){items=[];msg.textContent="";render()};
-sure($("fmt"),"Format semua riwayat",function(){db={};items.forEach(track);persist();msg.textContent="Semua riwayat dihapus.";items.length?updateAll():renderStore()});
+$("hsel").onchange=function(){switchTo(this.value)};
+$("hnew").onclick=function(){var id="h"+Date.now().toString(36);store.list[id]={name:"Riwayat "+(Object.keys(store.list).length+1),created:Date.now(),db:{}};switchTo(id);editName(true)};
+$("hren").onclick=function(){editName(true)};
+$("hcancel").onclick=function(){editName(false)};
+$("hok").onclick=saveName;
+$("hname").onkeydown=function(e){if(e.key==="Enter")saveName();if(e.key==="Escape")editName(false)};
+sure($("hdel"),"Hapus riwayat",function(){
+  var rest=Object.keys(store.list).filter(function(k){return k!==store.active})[0];if(!rest)return;
+  delete store.list[store.active];switchTo(rest)});
+sure($("hclr"),"Kosongkan riwayat ini",function(){cur().db=db={};items.forEach(evalState);persist();updateAll();msg.textContent="Riwayat “"+cur().name+"” dikosongkan."});
+sure($("fmt"),"Format semua riwayat",function(){
+  store={active:"h1",list:{h1:{name:"Utama",created:Date.now(),db:{}}}};db=store.list.h1.db;items.forEach(evalState);persist();updateAll();msg.textContent="Semua riwayat dihapus."});
 })();
 try { window.top.postMessage("gasfc-ready", "*"); } catch (e) {}
 </script>
